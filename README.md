@@ -11,7 +11,8 @@
 - **Native Tern surface** — splash (`pi` wordmark + version), centered glass composer, context hairline, model pill, effort ring, send/stop control. No terminal-row fallback inside Tern.
 - **Real Pi RPC backend** — streams text and thinking, renders tool calls (Bash/Read/Edit/Write/Grep/Find/List/…), refreshs usage and context on `agent_settled`.
 - **omp-style transcript** — user bubbles (`omp.user`), assistant replies (`omp.assistant`), collapsible thinking (`omp.thinking`), tool cards (`omp.tool.<name>`) and Tern's work fold (`Worked for 0.1s ›`).
-- **Native pickers** — `/model` and `/thinking` open Tern picker sheets (keyboard ↑/↓ + Enter, Esc returns focus to the composer).
+- **Model Hub** — clicking the model chip or `/model` opens an omp-style picker sheet over Pi's configured models: provider scope rail (`All models`, `Recent`, each provider), search, `Recent` / `All models` groups, context / max-output / price columns, per-model thinking-level chips, a side preview (provider, context, output, price, input modalities, reasoning, available thinking levels) and a thinking-effort slider. `↑/↓` + `Enter` switches models, `Esc` returns focus to the composer.
+- **Thinking level** — an effort ring inside the model chip opens the thinking picker or cycles via `/thinking`; the Model Hub slider sets the level for the current model.
 - **Slash commands** — `/model [pattern]`, `/thinking [level]`, `/new`, `/compact [instructions]`, `/abort`, `/export`, `/session`, `/name <name>`, `/help`, `/quit`; unknown `/…` go to Pi (extension commands). `!command` runs a shell command through Pi's `bash` RPC.
 - **History and exit codes** — `pi -c` restores the previous session; `pi --version`, `-p/--print`, `--help`, subcommands, `@file` and unknown flags pass straight through to the original Pi CLI.
 - **Extension UI over RPC** — `select` / `confirm` / `input` / `editor` dialogs, `notify` toasts, status/widgets and `set_editor_text`.
@@ -20,9 +21,13 @@
 |---|---|
 | ![chat](docs/screenshots/chat.png) | ![tool call](docs/screenshots/tool.png) |
 
-| Model picker | Continuing a session (`pi -c`) |
+| Model Hub | Model Hub search |
 |---|---|
-| ![model picker](docs/screenshots/model-picker.png) | ![continue](docs/screenshots/continue.png) |
+| ![model hub](docs/screenshots/model-hub.png) | ![model hub search](docs/screenshots/model-hub-search.png) |
+
+| Continuing a session (`pi -c`) |
+|---|
+| ![continue](docs/screenshots/continue.png) |
 
 ## How it works
 
@@ -48,7 +53,7 @@ pi-tsp.exe (Bun)
 
 ### Prebuilt (Windows x64)
 
-Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.0/pi-tsp.exe) from the [v0.1.0 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.0) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
+Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.1/pi-tsp.exe) from the [v0.1.1 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.1) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
 
 ### From source
 

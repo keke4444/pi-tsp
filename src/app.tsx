@@ -7,7 +7,16 @@
  * tool cards, composer, model/thinking/context bar and extension dialogs.
  */
 import { appendFileSync } from "node:fs";
-import type { TspCardStatus, TspPickerAction, TspPickerItem, TspTone } from "@oh-my-pi/pi-wire";
+import type {
+	TspCardStatus,
+	TspPickerAction,
+	TspPickerColumn,
+	TspPickerItem,
+	TspPickerLevel,
+	TspPickerScope,
+	TspText,
+	TspTone,
+} from "@oh-my-pi/pi-wire";
 import {
 	computed,
 	createRoot,
@@ -116,6 +125,7 @@ const stateModel = signal<ModelInfo | null>(null);
 const thinkingLevel = signal("off");
 const thinkingLevels = signal<string[]>([]);
 const models = signal<ModelInfo[]>([]);
+const recentModels = signal<string[]>([]);
 const stats = signal<SessionStats | null>(null);
 const sessionName = signal<string | undefined>(undefined);
 const queueState = signal<{ steering: string[]; followUp: string[] }>({ steering: [], followUp: [] });
@@ -463,6 +473,7 @@ async function setModelById(key: string): Promise<void> {
 		return;
 	}
 	stateModel.set((res.data as ModelInfo) ?? found);
+	rememberModel(modelKey(found));
 	await refreshThinkingLevels();
 	await refreshState();
 	addNotice(`Model: ${found.name ?? found.id} · ${found.provider}`, "muted");
@@ -684,7 +695,234 @@ class InputDialog {
 	}
 }
 
-type DialogState = PickerDialog | InputDialog;
+// ─── Model hub (omp-style selector over Pi's models) ────────────────────────
+
+function modelKey(m: { provider: string; id: string }): string {
+	return `${m.provider}/${m.id}`;
+}
+
+function modelDisplayName(m: ModelInfo): string {
+	return m.name || m.id;
+}
+
+function modelLevels(m: ModelInfo): string[] {
+	const map = m.thinkingLevelMap as Record<string, unknown> | undefined;
+	if (map && typeof map === "object") {
+		return Object.keys(map).filter(level => map[level] !== null && map[level] !== undefined);
+	}
+	return m.reasoning ? ["low", "high", "max"] : [];
+}
+
+function costNumber(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function modelPriceText(m: ModelInfo): string {
+	const cost = m.cost as Record<string, unknown> | undefined;
+	const input = costNumber(cost?.input);
+	const output = costNumber(cost?.output);
+	if (input === 0 && output === 0) return "free";
+	return `$${input}/$${output}`;
+}
+
+function providerDisplayName(provider: string): string {
+	const named = models().find(m => m.provider === provider)?.providerName;
+	return typeof named === "string" && named ? named : provider;
+}
+
+function providerMark(provider: string): { text: string; seed: string; icon?: string } {
+	const words = provider.split(/[-_\s.]+/).filter(word => word.length > 0);
+	const text =
+		words.length >= 2
+			? `${words[0]!.charAt(0)}${words[1]!.charAt(0)}`.toUpperCase()
+			: `${(words[0] ?? provider).slice(0, 2)}`.replace(/^./, ch => ch.toUpperCase());
+	return { text, seed: provider, icon: `provider:${provider}` };
+}
+
+function rememberModel(key: string | null): void {
+	if (!key) return;
+	recentModels.set([key, ...recentModels().filter(item => item !== key)].slice(0, 8));
+}
+
+const MODEL_HUB_COLUMNS: readonly TspPickerColumn[] = [
+	{ id: "ctx", head: "Ctx", format: "text", priority: 2 },
+	{ id: "out", head: "Out", format: "text", priority: 1 },
+	{ id: "price", head: "$/M", format: "text", priority: 2 },
+];
+
+const MODEL_HUB_ACTIONS: readonly TspPickerAction[] = [
+	{ id: "confirm", label: "Switch", keys: ["enter"], primary: true },
+	{ id: "cancel", label: "Close", keys: ["esc"], end: true },
+];
+
+class ModelHubDialog {
+	readonly kind = "modelhub" as const;
+	readonly id = nextId("dlg");
+	readonly query = signal("");
+	readonly cursor = signal(0);
+	readonly scope = signal("all");
+	readonly selected: Signal<string | null>;
+	readonly providers: readonly string[];
+	readonly items: readonly TspPickerItem[];
+	readonly scopes: readonly TspPickerScope[];
+	#finished = false;
+
+	constructor(
+		readonly models: readonly ModelInfo[],
+		readonly finish: (id: string | null) => void,
+		opts: { current?: string | null; initial?: string | null } = {},
+	) {
+		this.providers = [...new Set(models.map(m => m.provider))];
+		const preferred = opts.initial ?? opts.current ?? (models[0] ? modelKey(models[0]) : null);
+		this.selected = signal(
+			preferred && models.some(m => modelKey(m) === preferred) ? preferred : models[0] ? modelKey(models[0]) : null,
+		);
+		this.items = models.map(model => {
+			const levels = modelLevels(model);
+			return {
+				id: modelKey(model),
+				label: modelDisplayName(model),
+				mark: providerMark(model.provider),
+				facts: {
+					ctx: model.contextWindow ? formatTokens(model.contextWindow) : "—",
+					out: model.maxTokens ? formatTokens(model.maxTokens) : "—",
+					price: modelPriceText(model),
+				},
+				chips: levels.map(level => ({ text: level })),
+				title: `${model.provider}/${model.id}`,
+			};
+		});
+		const providerScopes: TspPickerScope[] = this.providers.map(provider => ({
+			id: `provider:${provider}`,
+			label: providerDisplayName(provider),
+			mark: providerMark(provider),
+			group: "Providers",
+			count: models.filter(m => m.provider === provider).length,
+		}));
+		this.scopes = [
+			{ id: "all", label: "All models", icon: "list", count: models.length },
+			{ id: "recent", label: "Recent", icon: "clock", count: recentModels().filter(key => models.some(m => modelKey(m) === key)).length },
+			...providerScopes,
+		];
+	}
+
+	inScope(model: ModelInfo): boolean {
+		const scope = this.scope();
+		if (scope === "all") return true;
+		if (scope === "recent") return recentModels().includes(modelKey(model));
+		return scope === `provider:${model.provider}`;
+	}
+
+	visibleModels(): ModelInfo[] {
+		const tokens = this.query().trim().toLowerCase().split(/\s+/).filter(Boolean);
+		return this.models.filter(model => {
+			if (!this.inScope(model)) return false;
+			if (tokens.length === 0) return true;
+			const hay = `${model.provider} ${model.id} ${model.name ?? ""} ${(model.input ?? []).join(" ")} ${model.reasoning ? "reasoning" : ""}`.toLowerCase();
+			return tokens.every(token => hay.includes(token));
+		});
+	}
+
+	selectedModel(): ModelInfo | undefined {
+		const key = this.selected();
+		return key ? this.models.find(model => modelKey(model) === key) : undefined;
+	}
+
+	order(): (string | { group: string; label: string; count: number })[] {
+		const visible = this.visibleModels();
+		const ids = new Set(visible.map(modelKey));
+		const query = this.query().trim();
+		if (query) {
+			return [{ group: "matches", label: "Matches", count: visible.length }, ...visible.map(modelKey)];
+		}
+		const scope = this.scope();
+		if (scope === "recent") {
+			const recent = recentModels().filter(key => ids.has(key));
+			return [{ group: "recent", label: "Recent", count: recent.length }, ...recent];
+		}
+		if (scope.startsWith("provider:")) {
+			const provider = scope.slice("provider:".length);
+			return [{ group: `provider:${provider}`, label: providerDisplayName(provider), count: visible.length }, ...visible.map(modelKey)];
+		}
+		const recent = recentModels().filter(key => ids.has(key));
+		const rest = visible.filter(model => !recent.includes(modelKey(model)));
+		const out: (string | { group: string; label: string; count: number })[] = [];
+		if (recent.length > 0) {
+			out.push({ group: "recent", label: "Recent", count: recent.length }, ...recent);
+		}
+		if (rest.length > 0) {
+			out.push({ group: "all", label: "All models", count: rest.length }, ...rest.map(modelKey));
+		}
+		return out;
+	}
+
+	path(): string {
+		const model = this.selectedModel();
+		return model ? `${model.provider}/${model.id}` : "";
+	}
+
+	coerceSelection(): void {
+		const visible = this.visibleModels();
+		const selected = this.selected();
+		if (!selected || !visible.some(model => modelKey(model) === selected)) {
+			this.selected.set(visible[0] ? modelKey(visible[0]) : null);
+		}
+	}
+
+	setQuery(query: string, cursorAt: number): void {
+		this.query.set(query);
+		this.cursor.set(cursorAt);
+		this.coerceSelection();
+	}
+
+	select(id: string): void {
+		if (this.visibleModels().some(model => modelKey(model) === id)) this.selected.set(id);
+	}
+
+	onKey(key: KeyEvent): boolean {
+		if (key.kind === "release") return false;
+		if (key.id === "backspace") {
+			const q = this.query();
+			const c = this.cursor();
+			if (c === 0) return true;
+			this.setQuery(q.slice(0, c - 1) + q.slice(c), c - 1);
+			return true;
+		}
+		if (key.id === "ctrl+u") {
+			this.setQuery("", 0);
+			return true;
+		}
+		const text = key.text;
+		if (!text || key.id.startsWith("ctrl+") || key.id.startsWith("alt+") || text < " ") return false;
+		const q = this.query();
+		const c = this.cursor();
+		this.setQuery(q.slice(0, c) + text + q.slice(c), c + text.length);
+		return true;
+	}
+
+	action(act: string, value?: string): void {
+		if (act === "scope" && value) {
+			this.scope.set(value);
+			this.coerceSelection();
+			return;
+		}
+		if (act === "confirm") {
+			this.submit(this.selected());
+			return;
+		}
+		if (act === "cancel" || act === "close") {
+			this.submit(null);
+		}
+	}
+
+	submit(id: string | null): void {
+		if (this.#finished) return;
+		this.#finished = true;
+		this.finish(id);
+	}
+}
+
+type DialogState = PickerDialog | ModelHubDialog | InputDialog;
 
 function refocus(): void {
 	const apply = (): void => {
@@ -694,7 +932,7 @@ function refocus(): void {
 			if (editorNode) surface.focus(editorNode);
 			return;
 		}
-		const node = d.kind === "picker" ? dialogPickNode : dialogFieldNode;
+		const node = d.kind === "input" ? dialogFieldNode : dialogPickNode;
 		if (node) surface.focus(node);
 	};
 	apply();
@@ -719,28 +957,20 @@ function openModelPicker(): void {
 	if (list.length === 0) {
 		void refreshModels().then(() => {
 			if (models().length > 0) openModelPicker();
-			else addNotice("No models are configured", "warning");
+			else addNotice("No models are configured in Pi (~/.pi/agent/models.json)", "warning");
 		});
 		return;
 	}
 	const current = stateModel();
-	const currentKey = current ? `${current.provider}/${current.id}` : undefined;
-	const items: PickerItem[] = list.map(m => ({
-		id: `${m.provider}/${m.id}`,
-		label: m.name ?? m.id,
-		detail: `${m.provider}${m.contextWindow ? ` · ${formatTokens(m.contextWindow)} context` : ""}${m.reasoning ? " · reasoning" : ""}`,
-		current: `${m.provider}/${m.id}` === currentKey,
-	}));
-	const d = new PickerDialog(
-		"Models",
-		items,
+	const currentKey = current ? modelKey(current) : null;
+	const d = new ModelHubDialog(
+		list,
 		id => {
 			closeDialog();
 			if (id) void setModelById(id);
 		},
-		{ noun: "models", selected: currentKey ?? items[0]?.id ?? null, current: currentKey ? [currentKey] : [], searchable: items.length > 8, placeholder: "Search models…" },
+		{ current: currentKey, initial: currentKey },
 	);
-	dbg(`openModelPicker items=${JSON.stringify(items)} selected=${JSON.stringify(d.selected())}`);
 	openDialog(d);
 }
 
@@ -1067,8 +1297,166 @@ function modelLabelSpan(): JSXNode {
 	return <text spans={[{ t: modelLabel(), s: "strong" }]} wrap="none" />;
 }
 
+function ModelHubLevel(d: ModelHubDialog): TspPickerLevel | null {
+	const model = d.selectedModel();
+	if (!model) return null;
+	const levels = modelLevels(model);
+	if (levels.length === 0) return null;
+	const current = stateModel();
+	const isCurrent = Boolean(current && modelKey(current) === modelKey(model));
+	const active = isCurrent && levels.includes(thinkingLevel()) ? thinkingLevel() : levels[0]!;
+	return {
+		label: "Thinking",
+		icon: "intelligence",
+		detail: modelKey(model),
+		steps: levels.map(level => ({ id: level, label: level })),
+		value: active,
+		keys: ["alt", "left", "right"],
+		...(isCurrent ? {} : { disabled: "Switch to this model first" }),
+	};
+}
+
+function ModelHubPreview(props: { d: ModelHubDialog }): JSXNode {
+	const d = props.d;
+	return (
+		<col key="preview" gap="sm">
+			{() => {
+				const model = d.selectedModel();
+				if (!model) return <text spans={[{ t: "No model selected", s: "muted" }]} />;
+				const current = stateModel();
+				const isCurrent = Boolean(current && modelKey(current) === modelKey(model));
+				const levels = modelLevels(model);
+				const cost = model.cost as Record<string, unknown> | undefined;
+				const inputPrice = costNumber(cost?.input);
+				const outputPrice = costNumber(cost?.output);
+				const cacheRead = costNumber(cost?.cacheRead);
+				const facts: { k: TspText; v: TspText }[] = [
+					{ k: [{ s: "muted", t: "Provider" }], v: [{ s: "mono", t: providerDisplayName(model.provider) }] },
+					{
+						k: [{ s: "muted", t: "Context" }],
+						v: [{ s: "mono", t: model.contextWindow ? model.contextWindow.toLocaleString("en-US") : "—" }],
+					},
+					{
+						k: [{ s: "muted", t: "Max output" }],
+						v: [{ s: "mono", t: model.maxTokens ? model.maxTokens.toLocaleString("en-US") : "—" }],
+					},
+					{
+						k: [{ s: "muted", t: "Price" }],
+						v: [
+							{
+								s: "mono",
+								t:
+									inputPrice === 0 && outputPrice === 0
+										? "free"
+										: `$${inputPrice} in · $${outputPrice} out / M${cacheRead ? ` · $${cacheRead} cache` : ""}`,
+							},
+						],
+					},
+					{ k: [{ s: "muted", t: "Input" }], v: [{ s: "mono", t: (model.input ?? ["text"]).join(" · ") }] },
+					{ k: [{ s: "muted", t: "Reasoning" }], v: [{ s: "mono", t: model.reasoning ? "yes" : "no" }] },
+				];
+				return (
+					<col gap="sm">
+						<text role="omp.picker.title" spans={[{ t: modelDisplayName(model), s: "strong" }]} wrap="word" />
+						<text
+							spans={[{ t: modelKey(model), s: "mono muted" }]}
+							actions={{ click: "copy" }}
+							title="Copy model id"
+							truncate="middle"
+						/>
+						<row gap="xs" wrap>
+							{isCurrent ? <badge text="current" tone="success" /> : null}
+							{model.reasoning ? <badge text="reasoning" /> : null}
+							{(model.input ?? []).includes("image") ? <badge text="vision" /> : null}
+						</row>
+						<kv items={facts} />
+						{levels.length > 0 ? (
+							<section head="Thinking levels">
+								<row gap="xs" wrap>
+									{levels.map(level => (
+										<badge
+											key={level}
+											text={level}
+											tone={isCurrent && level === thinkingLevel() ? "accent" : undefined}
+										/>
+									))}
+								</row>
+							</section>
+						) : null}
+						<text
+							spans={[
+								{
+									t: isCurrent ? `Current model · thinking ${thinkingLevel()}` : "↵ Switch to this model",
+									s: "dim",
+								},
+							]}
+							wrap="word"
+						/>
+					</col>
+				);
+			}}
+		</col>
+	);
+}
+
+function ModelHubView(props: { d: ModelHubDialog }): JSXNode {
+	const d = props.d;
+	return (
+		<picker
+			key={d.id}
+			title="Models"
+			subtitle={() => `${d.models.length} configured in Pi`}
+			icon="cpu"
+			noun="models"
+			size="lg"
+			layout="rows"
+			preview="side"
+			scopeStyle="rail"
+			search="head"
+			placeholder="Search models…"
+			query={() => d.query()}
+			cursor={() => d.cursor()}
+			scopes={() => d.scopes as unknown as TspPickerScope[]}
+			scope={() => d.scope()}
+			columns={() => MODEL_HUB_COLUMNS as unknown as TspPickerColumn[]}
+			items={() => d.items as unknown as TspPickerItem[]}
+			order={() => d.order() as never}
+			selected={() => d.selected()}
+			current={() => {
+				const model = stateModel();
+				return model ? [modelKey(model)] : [];
+			}}
+			total={() => d.models.length}
+			state="ready"
+			empty="No models match this search"
+			propKey="model-hub"
+			level={() => {
+				const level = ModelHubLevel(d);
+				return level as unknown as TspPickerLevel | null;
+			}}
+			actions={() => MODEL_HUB_ACTIONS as unknown as TspPickerAction[]}
+			onKey={key => d.onKey(key)}
+			onSelect={id => d.select(String(id))}
+			onActivate={id => d.submit(String(id))}
+			onAction={(act, event) => {
+				if (act === "level" && typeof event.value === "string") {
+					void setThinkingLevel(event.value);
+					return;
+				}
+				d.action(act, event.value);
+			}}
+			ref={(node: UiNode) => {
+				dialogPickNode = node;
+			}}
+		>
+			<ModelHubPreview d={d} />
+		</picker>
+	);
+}
+
 function DialogView(props: { d: DialogState }): JSXNode {
 	const d = props.d;
+	if (d.kind === "modelhub") return <ModelHubView d={d} />;
 	if (d.kind === "picker") {
 		const current = d.opts.current;
 		dbg(`DialogView picker ${d.title} items=${JSON.stringify(d.visible())} selected=${JSON.stringify(d.selected())} searchable=${d.searchable}`);
@@ -1397,20 +1785,22 @@ function buildSurface(): ReturnType<typeof createSurface> {
 							title={() => modelTitle()}
 							actions={{ click: "model" }}
 						>
-							<icon key="icon" name="model" />
+							{() =>
+								thinkingLevels().length > 0 ? (
+									<effort
+										key="effort"
+										role="omp.composer.model.effort"
+										level={() => thinkingLevel()}
+										levels={() => thinkingLevels()}
+										title="Thinking level (/thinking)"
+										actions={{ click: "thinking" }}
+									/>
+								) : (
+									<icon key="icon" name="model" />
+								)
+							}
 							<text key="name" spans={() => [{ t: modelLabel(), s: "strong" }]} wrap="none" />
 							<icon key="chev" name="chev" />
-						</row>
-						<row
-							key="effort"
-							role="omp.composer.effort"
-							align="center"
-							gap="xs"
-							title="Thinking level (/thinking)"
-							actions={{ click: "thinking" }}
-						>
-							<effort key="glyph" level={() => thinkingLevel()} levels={() => thinkingLevels()} />
-							<text key="level" text={() => thinkingLevel()} wrap="none" />
 						</row>
 						<text
 							key="cwd"
@@ -1705,6 +2095,8 @@ export async function startApp(parsed: ParsedArgs): Promise<void> {
 	}
 
 	await refreshState();
+	const initialModel = stateModel();
+	if (initialModel) rememberModel(modelKey(initialModel));
 	await Promise.all([refreshModels(), refreshThinkingLevels(), refreshStats()]);
 	const history = await safeCommand({ type: "get_messages" });
 	if (history?.success && Array.isArray(history.data?.messages)) {
