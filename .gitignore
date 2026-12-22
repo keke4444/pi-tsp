@@ -1,0 +1,6 @@
+node_modules/
+target/
+dist/
+*.log
+.pi-tsp-debug.log
+shim/originals/

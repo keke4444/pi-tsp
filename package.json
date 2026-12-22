@@ -1,0 +1,23 @@
+﻿{
+  "name": "pi-tsp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi coding agent in a Tern-native Surface Protocol UI (@oh-my-pi/pi-tui + pi --mode rpc)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/keke4444/pi-tsp.git"
+  },
+  "homepage": "https://github.com/keke4444/pi-tsp",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "scripts": {
+    "start": "bun run src/index.tsx",
+    "build": "bun build --compile src/index.tsx --outfile dist/pi-tsp.exe"
+  },
+  "dependencies": {
+    "@oh-my-pi/pi-tui": "19.8.9"
+  }
+}
