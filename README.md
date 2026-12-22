@@ -12,7 +12,8 @@
 - **Real Pi RPC backend** — streams text and thinking, renders tool calls (Bash/Read/Edit/Write/Grep/Find/List/…), refreshs usage and context on `agent_settled`.
 - **omp-style transcript** — user bubbles (`omp.user`), assistant replies (`omp.assistant`), collapsible thinking (`omp.thinking`), tool cards (`omp.tool.<name>`) and Tern's work fold (`Worked for 0.1s ›`).
 - **Model Hub** — clicking the model chip or `/model` opens an omp-style picker sheet over Pi's configured models: provider scope rail (`All models`, `Recent`, each provider), search, `Recent` / `All models` groups, context / max-output / price columns, per-model thinking-level chips, a side preview (provider, context, output, price, input modalities, reasoning, available thinking levels) and a thinking-effort slider. `↑/↓` + `Enter` switches models, `Esc` returns focus to the composer.
-- **Thinking level** — an effort ring inside the model chip opens the thinking picker or cycles via `/thinking`; the Model Hub slider sets the level for the current model.
+- **Thinking slider (as in omp's model picker)** — the slider at the foot of the sheet steps the highlighted model's own levels with `←`/`→` (mouse drag or click a step works too); the ring sits in the glass chip with the level and `provider/id` after it. The chosen level is pending until you `Enter`/Switch, or kept when you close on the current model. Models without effort levels show the frozen ladder with the reason in its tooltip. A brain icon stands in for the "Thinking" label, with the key hints in the tooltip.
+- **Thinking level** — an effort ring inside the model chip opens the thinking picker or cycles via `/thinking`.
 - **Slash commands** — `/model [pattern]`, `/thinking [level]`, `/new`, `/compact [instructions]`, `/abort`, `/export`, `/session`, `/name <name>`, `/help`, `/quit`; unknown `/…` go to Pi (extension commands). `!command` runs a shell command through Pi's `bash` RPC.
 - **History and exit codes** — `pi -c` restores the previous session; `pi --version`, `-p/--print`, `--help`, subcommands, `@file` and unknown flags pass straight through to the original Pi CLI.
 - **Extension UI over RPC** — `select` / `confirm` / `input` / `editor` dialogs, `notify` toasts, status/widgets and `set_editor_text`.
@@ -25,9 +26,9 @@
 |---|---|
 | ![model hub](docs/screenshots/model-hub.png) | ![model hub search](docs/screenshots/model-hub-search.png) |
 
-| Continuing a session (`pi -c`) |
+| Thinking slider (`←` steps to Low) |
 |---|
-| ![continue](docs/screenshots/continue.png) |
+| ![model hub thinking](docs/screenshots/model-hub-thinking.png) |
 
 ## How it works
 
@@ -53,7 +54,7 @@ pi-tsp.exe (Bun)
 
 ### Prebuilt (Windows x64)
 
-Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.1/pi-tsp.exe) from the [v0.1.1 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.1) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
+Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.2/pi-tsp.exe) from the [v0.1.2 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.2) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
 
 ### From source
 

@@ -460,7 +460,7 @@ async function sendPrompt(message: string): Promise<void> {
 	}
 }
 
-async function setModelById(key: string): Promise<void> {
+async function setModelById(key: string, thinking?: string): Promise<void> {
 	const found = models().find(m => `${m.provider}/${m.id}` === key || m.id === key || m.name === key);
 	if (!found) {
 		addNotice(`Unknown model: ${key}`, "error");
@@ -474,9 +474,15 @@ async function setModelById(key: string): Promise<void> {
 	}
 	stateModel.set((res.data as ModelInfo) ?? found);
 	rememberModel(modelKey(found));
+	if (thinking) {
+		const supported = modelLevels((res.data as ModelInfo) ?? found);
+		if (supported.includes(thinking)) {
+			await safeCommand({ type: "set_thinking_level", level: thinking });
+		}
+	}
 	await refreshThinkingLevels();
 	await refreshState();
-	addNotice(`Model: ${found.name ?? found.id} · ${found.provider}`, "muted");
+	addNotice(`Model: ${found.name ?? found.id} · ${found.provider}${thinking ? ` · thinking ${thinking}` : ""}`, "muted");
 }
 
 async function switchModelPattern(pattern: string): Promise<void> {
@@ -755,6 +761,22 @@ const MODEL_HUB_ACTIONS: readonly TspPickerAction[] = [
 	{ id: "cancel", label: "Close", keys: ["esc"], end: true },
 ];
 
+/** Slider step labels, as in omp's model picker. */
+const THINKING_STEP_LABELS: Readonly<Record<string, string>> = {
+	auto: "Auto",
+	off: "Off",
+	minimal: "Min",
+	low: "Low",
+	medium: "Med",
+	high: "High",
+	xhigh: "XHigh",
+	max: "Max",
+	persistent: "Persistent",
+};
+
+/** The frozen ladder a model without its own effort levels shows, as in omp's model picker. */
+const FROZEN_THINKING_STEPS: readonly string[] = ["off", "minimal", "low", "medium", "high"];
+
 class ModelHubDialog {
 	readonly kind = "modelhub" as const;
 	readonly id = nextId("dlg");
@@ -762,6 +784,8 @@ class ModelHubDialog {
 	readonly cursor = signal(0);
 	readonly scope = signal("all");
 	readonly selected: Signal<string | null>;
+	/** The slider's pending level; null while untouched (each model shows the session's own). */
+	readonly pendingThinking = signal<string | null>(null);
 	readonly providers: readonly string[];
 	readonly items: readonly TspPickerItem[];
 	readonly scopes: readonly TspPickerScope[];
@@ -769,7 +793,7 @@ class ModelHubDialog {
 
 	constructor(
 		readonly models: readonly ModelInfo[],
-		readonly finish: (id: string | null) => void,
+		readonly finish: (id: string | null, thinking?: string | null) => void,
 		opts: { current?: string | null; initial?: string | null } = {},
 	) {
 		this.providers = [...new Set(models.map(m => m.provider))];
@@ -828,6 +852,57 @@ class ModelHubDialog {
 		return key ? this.models.find(model => modelKey(model) === key) : undefined;
 	}
 
+	/** The steps a model's slider offers: its own effort levels, else the frozen omp ladder. */
+	sliderSteps(model: ModelInfo): readonly string[] {
+		const levels = modelLevels(model);
+		return levels.length > 0 ? levels : FROZEN_THINKING_STEPS;
+	}
+
+	/** The slider is frozen for a model with no effort of its own. */
+	sliderDisabled(model: ModelInfo): string | undefined {
+		if (modelLevels(model).length > 0) return undefined;
+		return model.reasoning ? `${modelDisplayName(model)} picks its own effort` : `${modelDisplayName(model)} does not reason`;
+	}
+
+	/** The level a model's slider shows when nothing has been moved: the session's own, clamped to the model. */
+	baseLevelFor(model: ModelInfo): string {
+		const steps = this.sliderSteps(model);
+		const current = thinkingLevel();
+		if (steps.includes(current)) return current;
+		return steps[0] ?? "off";
+	}
+
+	sliderValue(model: ModelInfo): string {
+		const steps = this.sliderSteps(model);
+		const pending = this.pendingThinking();
+		if (pending !== null && steps.includes(pending)) return pending;
+		return this.baseLevelFor(model);
+	}
+
+	pendingForSelected(): string | null {
+		const model = this.selectedModel();
+		const pending = this.pendingThinking();
+		if (!model || pending === null) return null;
+		if (this.sliderDisabled(model)) return null;
+		return this.sliderSteps(model).includes(pending) ? pending : null;
+	}
+
+	stepThinking(delta: -1 | 1): void {
+		const model = this.selectedModel();
+		if (!model || this.sliderDisabled(model)) return;
+		const steps = this.sliderSteps(model);
+		const current = this.sliderValue(model);
+		const index = Math.max(0, steps.indexOf(current));
+		const next = steps[Math.max(0, Math.min(steps.length - 1, index + delta))];
+		if (next !== undefined && next !== current) this.pendingThinking.set(next);
+	}
+
+	setThinkingLevelPending(value: string | undefined): void {
+		const model = this.selectedModel();
+		if (!model || this.sliderDisabled(model) || value === undefined) return;
+		if (this.sliderSteps(model).includes(value)) this.pendingThinking.set(value);
+	}
+
 	order(): (string | { group: string; label: string; count: number })[] {
 		const visible = this.visibleModels();
 		const ids = new Set(visible.map(modelKey));
@@ -881,6 +956,11 @@ class ModelHubDialog {
 
 	onKey(key: KeyEvent): boolean {
 		if (key.kind === "release") return false;
+		// ←/→ step the slider; the query keeps ⌥←/→ and ⌃←/→ for its caret (as in omp's model picker).
+		if (key.id === "left" || key.id === "right") {
+			this.stepThinking(key.id === "left" ? -1 : 1);
+			return true;
+		}
 		if (key.id === "backspace") {
 			const q = this.query();
 			const c = this.cursor();
@@ -906,19 +986,40 @@ class ModelHubDialog {
 			this.coerceSelection();
 			return;
 		}
+		if (act === "level") {
+			this.setThinkingLevelPending(value);
+			return;
+		}
 		if (act === "confirm") {
 			this.submit(this.selected());
 			return;
 		}
 		if (act === "cancel" || act === "close") {
-			this.submit(null);
+			this.cancel();
 		}
 	}
 
+	activate(id: string): void {
+		this.select(id);
+		this.submit(id);
+	}
+
+	/** Enter/Switch: apply the highlighted model and the pending thinking level. */
 	submit(id: string | null): void {
 		if (this.#finished) return;
 		this.#finished = true;
-		this.finish(id);
+		this.finish(id, this.pendingForSelected());
+	}
+
+	/** Esc/Close: a moved slider on the current model is kept, as omp's picker does. */
+	cancel(): void {
+		if (this.#finished) return;
+		this.#finished = true;
+		const selected = this.selectedModel();
+		const current = stateModel();
+		const keep =
+			selected && current && modelKey(selected) === modelKey(current) ? this.pendingForSelected() : null;
+		this.finish(null, keep);
 	}
 }
 
@@ -965,9 +1066,18 @@ function openModelPicker(): void {
 	const currentKey = current ? modelKey(current) : null;
 	const d = new ModelHubDialog(
 		list,
-		id => {
+		(id, thinking) => {
 			closeDialog();
-			if (id) void setModelById(id);
+			if (id) {
+				const active = stateModel();
+				if (active && modelKey(active) === id) {
+					if (thinking) void setThinkingLevel(thinking);
+				} else {
+					void setModelById(id, thinking ?? undefined);
+				}
+			} else if (thinking) {
+				void setThinkingLevel(thinking);
+			}
 		},
 		{ current: currentKey, initial: currentKey },
 	);
@@ -1300,19 +1410,16 @@ function modelLabelSpan(): JSXNode {
 function ModelHubLevel(d: ModelHubDialog): TspPickerLevel | null {
 	const model = d.selectedModel();
 	if (!model) return null;
-	const levels = modelLevels(model);
-	if (levels.length === 0) return null;
-	const current = stateModel();
-	const isCurrent = Boolean(current && modelKey(current) === modelKey(model));
-	const active = isCurrent && levels.includes(thinkingLevel()) ? thinkingLevel() : levels[0]!;
+	const disabled = d.sliderDisabled(model);
+	const steps = d.sliderSteps(model);
 	return {
 		label: "Thinking",
-		icon: "intelligence",
+		icon: "brain",
 		detail: modelKey(model),
-		steps: levels.map(level => ({ id: level, label: level })),
-		value: active,
-		keys: ["alt", "left", "right"],
-		...(isCurrent ? {} : { disabled: "Switch to this model first" }),
+		steps: steps.map(step => ({ id: step, label: THINKING_STEP_LABELS[step] ?? step })),
+		value: d.sliderValue(model),
+		keys: ["left", "right"],
+		...(disabled ? { disabled } : {}),
 	};
 }
 
@@ -1377,7 +1484,7 @@ function ModelHubPreview(props: { d: ModelHubDialog }): JSXNode {
 										<badge
 											key={level}
 											text={level}
-											tone={isCurrent && level === thinkingLevel() ? "accent" : undefined}
+											tone={level === d.sliderValue(model) ? "accent" : undefined}
 										/>
 									))}
 								</row>
@@ -1386,7 +1493,11 @@ function ModelHubPreview(props: { d: ModelHubDialog }): JSXNode {
 						<text
 							spans={[
 								{
-									t: isCurrent ? `Current model · thinking ${thinkingLevel()}` : "↵ Switch to this model",
+									t: isCurrent
+										? `Current model · thinking ${d.sliderValue(model)}`
+										: `↵ Switch to this model${
+												d.pendingForSelected() ? ` · thinking ${d.pendingForSelected()}` : ""
+											}`,
 									s: "dim",
 								},
 							]}
@@ -1437,14 +1548,8 @@ function ModelHubView(props: { d: ModelHubDialog }): JSXNode {
 			actions={() => MODEL_HUB_ACTIONS as unknown as TspPickerAction[]}
 			onKey={key => d.onKey(key)}
 			onSelect={id => d.select(String(id))}
-			onActivate={id => d.submit(String(id))}
-			onAction={(act, event) => {
-				if (act === "level" && typeof event.value === "string") {
-					void setThinkingLevel(event.value);
-					return;
-				}
-				d.action(act, event.value);
-			}}
+			onActivate={id => d.activate(String(id))}
+			onAction={(act, event) => d.action(act, event.value)}
 			ref={(node: UiNode) => {
 				dialogPickNode = node;
 			}}
