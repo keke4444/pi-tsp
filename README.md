@@ -10,7 +10,8 @@
 
 - **Native Tern surface** — splash (`pi` wordmark + version), centered glass composer, context hairline, model pill, effort ring, send/stop control. No terminal-row fallback inside Tern.
 - **Real Pi RPC backend** — streams text and thinking, renders tool calls (Bash/Read/Edit/Write/Grep/Find/List/…), refreshs usage and context on `agent_settled`.
-- **omp-style transcript** — user bubbles (`omp.user`), assistant replies (`omp.assistant`), collapsible thinking (`omp.thinking`), tool cards (`omp.tool.<name>`) and Tern's work fold (`Worked for 0.1s ›`).
+- **omp-style transcript** — user bubbles (`omp.user`), assistant replies (`omp.assistant`), collapsible thinking, tool cards (`omp.tool.<name>`) and Tern's work fold (`Worked for 0.1s ›`) for turns with tool calls.
+- **Expandable thinking** — a thought-only answer (like a plain "hi") shows its reasoning as its own collapsible `Thought` section: click the head to expand or fold the full reasoning. Turns with tool calls keep the omp-style `Worked` fold with the thought inline.
 - **Model Hub** — clicking the model chip or `/model` opens an omp-style picker sheet over Pi's configured models: provider scope rail (`All models`, `Recent`, each provider), search, `Recent` / `All models` groups, context / max-output / price columns, per-model thinking-level chips, a side preview (provider, context, output, price, input modalities, reasoning, available thinking levels) and a thinking-effort slider. `↑/↓` + `Enter` switches models, `Esc` returns focus to the composer.
 - **Thinking slider (as in omp's model picker)** — the slider at the foot of the sheet steps the highlighted model's own levels with `←`/`→` (mouse drag or click a step works too); the ring sits in the glass chip with the level and `provider/id` after it. The chosen level is pending until you `Enter`/Switch, or kept when you close on the current model. Models without effort levels show the frozen ladder with the reason in its tooltip. A brain icon stands in for the "Thinking" label, with the key hints in the tooltip.
 - **Thinking level** — an effort ring inside the model chip opens the thinking picker or cycles via `/thinking`.
@@ -29,6 +30,10 @@
 | Thinking slider (`←` steps to Low) |
 |---|
 | ![model hub thinking](docs/screenshots/model-hub-thinking.png) |
+
+| Thought-only answer (folded) | Expanded on click |
+|---|---|
+| ![thought folded](docs/screenshots/thought-folded.png) | ![thought expanded](docs/screenshots/thought-expanded.png) |
 
 ## How it works
 
@@ -54,7 +59,7 @@ pi-tsp.exe (Bun)
 
 ### Prebuilt (Windows x64)
 
-Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.2/pi-tsp.exe) from the [v0.1.2 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.2) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
+Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.3/pi-tsp.exe) from the [v0.1.3 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.3) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
 
 ### From source
 

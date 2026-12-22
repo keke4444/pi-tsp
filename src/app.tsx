@@ -73,6 +73,11 @@ interface AssistantEntry {
 	error: Signal<string | undefined>;
 	stopReason: Signal<string | undefined>;
 	thoughtCollapsed: Signal<boolean>;
+	/**
+	 * Let Tern's work fold take this thinking as a step (`omp.thinking`), for turns
+	 * that call tools; a thought-only answer shows it as its own collapsible section.
+	 */
+	workThought: Signal<boolean>;
 }
 
 interface ToolEntry {
@@ -173,7 +178,16 @@ function addUser(text: string, images = 0): UserEntry {
 	return entry;
 }
 
-function addAssistant(init: { thinking?: string; text?: string; streaming?: boolean; error?: string; stopReason?: string } = {}): AssistantEntry {
+function addAssistant(
+	init: {
+		thinking?: string;
+		text?: string;
+		streaming?: boolean;
+		error?: string;
+		stopReason?: string;
+		workThought?: boolean;
+	} = {},
+): AssistantEntry {
 	const entry: AssistantEntry = {
 		kind: "assistant",
 		id: nextId("a"),
@@ -183,6 +197,7 @@ function addAssistant(init: { thinking?: string; text?: string; streaming?: bool
 		error: signal(init.error),
 		stopReason: signal(init.stopReason),
 		thoughtCollapsed: signal(true),
+		workThought: signal(init.workThought === true),
 	};
 	addEntry(entry);
 	return entry;
@@ -319,6 +334,7 @@ function resultExit(result: unknown): number | undefined {
 
 const toolByCallId = new Map<string, ToolEntry>();
 let liveAssistant: AssistantEntry | null = null;
+let liveTurnHasTools = false;
 let liveBlocks = new Map<number, { type: "text" | "thinking"; text: string }>();
 
 function recombineLive(): void {
@@ -338,15 +354,19 @@ function recombineLive(): void {
 function historyEntries(messages: unknown[]): Entry[] {
 	const out: Entry[] = [];
 	const byCall = new Map<string, ToolEntry>();
+	let turnHasTools = false;
 	for (const raw of messages) {
 		if (!raw || typeof raw !== "object") continue;
 		const msg = raw as Record<string, any>;
 		const role = msg.role;
 		if (role === "user") {
+			turnHasTools = false;
 			out.push({ kind: "user", id: nextId("u"), text: contentText(msg.content), images: contentImages(msg.content) });
 		} else if (role === "assistant") {
 			const parsed = splitAssistantContent(msg.content);
 			const error = msg.stopReason === "error" && typeof msg.errorMessage === "string" ? msg.errorMessage : undefined;
+			const workThought = turnHasTools || parsed.toolCalls.length > 0;
+			if (parsed.toolCalls.length > 0) turnHasTools = true;
 			out.push({
 				kind: "assistant",
 				id: nextId("a"),
@@ -356,6 +376,7 @@ function historyEntries(messages: unknown[]): Entry[] {
 				error: signal(error),
 				stopReason: signal(typeof msg.stopReason === "string" ? msg.stopReason : undefined),
 				thoughtCollapsed: signal(true),
+				workThought: signal(workThought),
 			});
 			for (const call of parsed.toolCalls) {
 				const callId = String(call.id ?? nextId("call"));
@@ -1671,8 +1692,30 @@ function EntryView(props: { e: Entry }): JSXNode {
 		case "assistant":
 			return (
 				<col key={e.id} role="omp.assistant" gap="sm">
-					{() =>
-						e.thinking() ? (
+					{() => {
+						if (!e.thinking()) return null;
+						if (!e.workThought()) {
+							// A thought-only answer: its own collapsible section, so clicking its head
+							// expands and folds the reasoning (a single thought step never does in the
+							// work fold).
+							return (
+								<section
+									key="thought-own"
+									role="pi.thought"
+									head={() =>
+										e.streaming() && !e.text()
+											? [{ t: "Thinking…", s: "muted" }]
+											: [{ t: "Thought", s: "muted" }]
+									}
+									collapsible
+									collapsed={() => e.thoughtCollapsed()}
+									onToggle={collapsed => e.thoughtCollapsed.set(collapsed)}
+								>
+									<md key="body" text={() => e.thinking()} stream={() => e.streaming() && !e.text()} />
+								</section>
+							);
+						}
+						return (
 							<section
 								key="thought"
 								role={() => (e.streaming() && !e.text() ? "omp.thinking.live" : "omp.thinking")}
@@ -1692,8 +1735,8 @@ function EntryView(props: { e: Entry }): JSXNode {
 								}
 								<md key="body" text={() => e.thinking()} stream={() => e.streaming() && !e.text()} />
 							</section>
-						) : null
-					}
+						);
+					}}
 					{() => (e.text() ? <md key="body" text={() => e.text()} stream={() => e.streaming()} /> : null)}
 					{() =>
 						e.streaming() && !e.text() && !e.thinking() ? (
@@ -1973,10 +2016,11 @@ function handleRecord(rec: RpcRecord): void {
 			const msg = rec.message;
 			if (!msg) return;
 			if (msg.role === "user") {
+				liveTurnHasTools = false;
 				addUser(contentText(msg.content), contentImages(msg.content));
 			} else if (msg.role === "assistant") {
 				liveBlocks = new Map();
-				liveAssistant = addAssistant({ streaming: true });
+				liveAssistant = addAssistant({ streaming: true, workThought: liveTurnHasTools });
 			}
 			return;
 		}
@@ -2023,6 +2067,10 @@ function handleRecord(rec: RpcRecord): void {
 				liveAssistant.streaming.set(false);
 				liveAssistant.stopReason.set(typeof msg.stopReason === "string" ? msg.stopReason : undefined);
 				if (msg.stopReason === "error" && typeof msg.errorMessage === "string") liveAssistant.error.set(msg.errorMessage);
+				if (parsed.toolCalls.length > 0) {
+					liveTurnHasTools = true;
+					liveAssistant.workThought.set(true);
+				}
 				liveAssistant = null;
 				liveBlocks.clear();
 			} else if (msg.role === "toolResult") {
@@ -2037,6 +2085,7 @@ function handleRecord(rec: RpcRecord): void {
 			return;
 		}
 		case "tool_execution_start": {
+			liveTurnHasTools = true;
 			const callId = String(rec.toolCallId ?? nextId("call"));
 			const tool = makeTool(callId, String(rec.toolName ?? "tool"), rec.args, "running");
 			toolByCallId.set(callId, tool);
