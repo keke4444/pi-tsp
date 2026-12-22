@@ -46,6 +46,12 @@ pi-tsp.exe (Bun)
 
 ## Quick start
 
+### Prebuilt (Windows x64)
+
+Download [`pi-tsp.exe`](https://github.com/keke4444/pi-tsp/releases/download/v0.1.0/pi-tsp.exe) from the [v0.1.0 release](https://github.com/keke4444/pi-tsp/releases/tag/v0.1.0) and save it as `dist\pi-tsp.exe`, then run `install-shim.ps1` below. No Bun needed at runtime.
+
+### From source
+
 ```powershell
 # from this directory
 bun install
